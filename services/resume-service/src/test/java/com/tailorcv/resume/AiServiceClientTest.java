@@ -6,6 +6,8 @@ import com.tailorcv.resume.client.AiServiceException;
 import com.tailorcv.resume.dto.CanonicalResume;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -107,20 +109,27 @@ class AiServiceClientTest {
 
     @Test void tailorMapsTimeoutTo504() throws Exception {
         start(200, "{\"status\":\"UP\"}", 0, 500);
+        var requestReceived = new CountDownLatch(1);
+        var releaseResponse = new CountDownLatch(1);
         server.createContext("/internal/tailor", exchange -> {
             try {
-                Thread.sleep(300);
-                byte[] bytes = "{}".getBytes(StandardCharsets.UTF_8);
-                exchange.sendResponseHeaders(200, bytes.length);
-                try (var out = exchange.getResponseBody()) { out.write(bytes); }
+                exchange.getRequestBody().readAllBytes();
+                requestReceived.countDown();
+                releaseResponse.await(5, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             } finally { exchange.close(); }
         });
-        var client = new AiServiceClient("http://127.0.0.1:" + server.getAddress().getPort(), 500, 500, 50);
+        var client = new AiServiceClient("http://127.0.0.1:" + server.getAddress().getPort(), 1000, 10000, 1000);
         var source = new CanonicalResume("Jane Doe", new CanonicalResume.Contact("", "", ""),
                 "", java.util.List.of(), java.util.List.of(), java.util.List.of(), java.util.List.of());
-        assertEquals(504, assertThrows(AiServiceException.class,
-                () -> client.tailor(source, "Build reliable services for a small team.")).status());
+        try {
+            var exception = assertThrows(AiServiceException.class,
+                    () -> client.tailor(source, "Build reliable services for a small team."));
+            assertEquals(0, requestReceived.getCount(), "Server must receive the full request");
+            assertEquals(504, exception.status());
+        } finally {
+            releaseResponse.countDown();
+        }
     }
 }
